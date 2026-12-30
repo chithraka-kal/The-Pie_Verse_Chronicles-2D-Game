@@ -8,7 +8,7 @@ public static class LevelProgress
 
     // Development toggle: keep true during development so all 5 levels are playable.
     // Set to false for release to enforce sequential unlocking (Level 1 -> 2 -> 3 -> 4 -> 5).
-    public const bool DevUnlockAll = true;
+    public static bool DevUnlockAll = true;
 
     public static int HighestUnlockedLevel
     {

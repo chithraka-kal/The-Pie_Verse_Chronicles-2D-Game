@@ -40,7 +40,7 @@ public class PlayerController : MonoBehaviour
         if (PlayerTools.HasTool(SESToolType.AntiVirusBlade))
         {
             foreach (var atk in GetComponentsInChildren<Attack>(true))
-                atk.attackDamage = Mathf.RoundToInt(atk.attackDamage * 1.5f);
+                atk.damageAmount = Mathf.RoundToInt(atk.damageAmount * 1.5f);
         }
     }
 
