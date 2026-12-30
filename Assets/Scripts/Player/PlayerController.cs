@@ -10,6 +10,7 @@ public class PlayerController : MonoBehaviour
 {
     public float walkSpeed = 4f;
     public float runSpeed = 6f;
+    public float crouchSpeed = 1.8f;
     public float airWalkSpeed = 3f;
     public float jumpImpulse = 6f;
 
@@ -19,6 +20,7 @@ public class PlayerController : MonoBehaviour
     public float dashCooldown = 1.1f;
 
     private bool canDoubleJump = false;
+    private bool hasUsedAirAttackHang = false;
     private bool isDashing = false;
     private float dashTimer = 0f;
     private float dashCooldownTimer = 0f;
@@ -50,6 +52,7 @@ public class PlayerController : MonoBehaviour
             if (CanMove) {
                 if (IsMoving && !touchingDirections.IsOnWall) {
                     if (touchingDirections.IsGrounded) {
+                        if (IsCrouching) return crouchSpeed;
                         return IsRunning ? runSpeed : walkSpeed;
                     } else {
                         return airWalkSpeed;
@@ -81,6 +84,21 @@ public class PlayerController : MonoBehaviour
         }
     }
 
+    [SerializeField] private bool _isCrouching = false;
+    public bool IsCrouching {
+        get => _isCrouching;
+        private set {
+            if (_isCrouching == value) return;
+            _isCrouching = value;
+            animator.SetBool(AnimationStrings.isCrouching, value);
+            ApplyCrouchCollider(value);
+        }
+    }
+
+    private CapsuleCollider2D playerCollider;
+    private Vector2 standingColliderSize;
+    private Vector2 standingColliderOffset;
+
     public bool _isFacingRight = true;
     public bool IsFacingRight {
         get => _isFacingRight;
@@ -109,6 +127,16 @@ public class PlayerController : MonoBehaviour
         animator = GetComponent<Animator>();
         touchingDirections = GetComponent<TouchingDirections>();
         damageable = GetComponent<Damageable>();
+        playerCollider = GetComponent<CapsuleCollider2D>();
+        if (playerCollider != null)
+        {
+            standingColliderSize = playerCollider.size;
+            standingColliderOffset = playerCollider.offset;
+        }
+
+        // Auto-bind bone_1 so facing flip works in every level (even if rootBone wasn't manually assigned in Inspector)
+        if (rootBone == null)
+            rootBone = transform.Find("bone_1");
 
         // spriteRenderer = GetComponent<SpriteRenderer>(); // Uncomment if using SpriteRenderer
     }
@@ -116,7 +144,15 @@ public class PlayerController : MonoBehaviour
     private void FixedUpdate()
     {
         if (touchingDirections.IsGrounded)
+        {
             canDoubleJump = true;
+            hasUsedAirAttackHang = false;
+        }
+
+        // Update Crouch state (hold S / Down Arrow / C / Left Ctrl while grounded)
+        bool wantsCrouch = moveInput.y < -0.5f ||
+            (Keyboard.current != null && (Keyboard.current.cKey.isPressed || Keyboard.current.leftCtrlKey.isPressed));
+        IsCrouching = wantsCrouch && touchingDirections.IsGrounded && IsAlive && CanMove && !isDashing && !IsBlockedByUIOrDialogue();
 
         if (dashCooldownTimer > 0f)
             dashCooldownTimer -= Time.fixedDeltaTime;
@@ -144,7 +180,7 @@ public class PlayerController : MonoBehaviour
 
         if (IsAlive)
         {
-            IsMoving = moveInput != Vector2.zero;
+            IsMoving = Mathf.Abs(moveInput.x) > 0.05f;
             SetFacingDirection(moveInput);
         }
         else
@@ -155,27 +191,46 @@ public class PlayerController : MonoBehaviour
 
     private void SetFacingDirection(Vector2 moveInput)
     {
-        if (moveInput.x != 0)
+        if (Mathf.Abs(moveInput.x) > 0.05f)
         {
-            if (rootBone != null)
+            bool facingRight = moveInput.x > 0;
+            _isFacingRight = facingRight;
+
+            // Flip the root Player transform on X so all SpriteSkin meshes, bones, Attack hitbox, and lights mirror cleanly
+            Vector3 rootScale = transform.localScale;
+            float oldScaleX = rootScale.x;
+            float newScaleX = Mathf.Abs(oldScaleX) * (facingRight ? 1f : -1f);
+
+            if (!Mathf.Approximately(oldScaleX, newScaleX))
             {
-                Vector3 scale = rootBone.localScale;
-                scale.y = Mathf.Abs(scale.y) * (moveInput.x < 0 ? -1 : 1);
-                rootBone.localScale = scale;
+                // Compensate for the off-center pivot/collider offset so Kapila rotates in place without jumping sideways
+                if (playerCollider != null && Mathf.Abs(standingColliderOffset.x) > 0.001f)
+                {
+                    float pivotShiftX = (oldScaleX - newScaleX) * standingColliderOffset.x;
+                    Vector3 pos = transform.position;
+                    pos.x += pivotShiftX;
+                    transform.position = pos;
+                    if (rb != null)
+                        rb.position = new Vector2(pos.x, rb.position.y);
+                }
+
+                rootScale.x = newScaleX;
+                transform.localScale = rootScale;
             }
 
-            _isFacingRight = moveInput.x > 0;
-            FlipTorchLight();
+            // Keep bone_1 scale positive so we never double-flip or invert bone rotations
+            if (rootBone != null && rootBone.localScale.y < 0f)
+            {
+                Vector3 boneScale = rootBone.localScale;
+                boneScale.y = Mathf.Abs(boneScale.y);
+                rootBone.localScale = boneScale;
+            }
         }
     }
 
     private void FlipTorchLight()
     {
-        if (torchLight == null) return;
-
-        torchLight.transform.localEulerAngles = IsFacingRight
-            ? new Vector3(0, 0, 0)
-            : new Vector3(0, 180, 0);
+        // Root transform.localScale.x already flips child torchLight cleanly
     }
 
 
@@ -217,6 +272,24 @@ public class PlayerController : MonoBehaviour
         }
     }
 
+    private void ApplyCrouchCollider(bool crouching)
+    {
+        if (playerCollider == null) return;
+
+        if (crouching)
+        {
+            float crouchedHeight = standingColliderSize.y * 0.6f;
+            float heightDelta = standingColliderSize.y - crouchedHeight;
+            playerCollider.size = new Vector2(standingColliderSize.x, crouchedHeight);
+            playerCollider.offset = new Vector2(standingColliderOffset.x, standingColliderOffset.y - heightDelta * 0.5f);
+        }
+        else
+        {
+            playerCollider.size = standingColliderSize;
+            playerCollider.offset = standingColliderOffset;
+        }
+    }
+
     private bool IsBlockedByUIOrDialogue()
     {
         if (PauseMenu.gameIsPaused) return true;
@@ -230,6 +303,14 @@ public class PlayerController : MonoBehaviour
         if (context.started && !IsBlockedByUIOrDialogue())
         {
             animator.SetTrigger(AnimationStrings.attackTrigger);
+
+            // Subtle once-per-jump mid-air hang for crisp flying attacks against aerial enemies
+            if (!touchingDirections.IsGrounded && !hasUsedAirAttackHang && rb != null && !damageable.LockVelocity)
+            {
+                hasUsedAirAttackHang = true;
+                if (rb.velocity.y < 2.2f)
+                    rb.velocity = new Vector2(rb.velocity.x, 2.2f);
+            }
         }
     }
 
