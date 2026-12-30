@@ -28,6 +28,7 @@ public class MenuManager : MonoBehaviour
     {
         StartCoroutine(DelayedCheckGameOver());
         RefreshLevelButtons();
+        MainMenuSettingsPopup.EnsureAttached(this);
     }
 
     private System.Collections.IEnumerator DelayedCheckGameOver()
