@@ -72,6 +72,7 @@ public static class PlayerAnimationSmoother
         }
 
         int smoothedTransitions = SmoothAnimatorController(controller);
+        FixAttackComboFlowInternal(controller);
         bool rbUpdated = EnablePlayerRigidbodyInterpolation();
 
         AssetDatabase.SaveAssets();
@@ -79,8 +80,87 @@ public static class PlayerAnimationSmoother
 
         Debug.Log(
             $"[PlayerAnimationSmoother] DONE! Smoothed {smoothedClips} REAL Kapila clips (from AC_Player.controller), " +
-            $"updated {smoothedTransitions} transitions, Rigidbody2D.Interpolate={(rbUpdated ? "ON" : "already ON")}.\n" +
+            $"updated {smoothedTransitions} transitions + fixed 1->2->3->1 attack combo flow, Rigidbody2D.Interpolate={(rbUpdated ? "ON" : "already ON")}.\n" +
             $"Backup saved at '{BackupFolder}'. Run 'Tools -> Pie-Verse -> Restore Original Player Animations (Undo)' anytime to revert.");
+    }
+
+    [MenuItem("Tools/Pie-Verse/Fix 3-Hit Attack Combo Flow")]
+    public static void FixAttackComboFlow()
+    {
+        AnimatorController controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(ControllerPath);
+        if (controller == null)
+        {
+            Debug.LogError($"[PlayerAnimationSmoother] Could not load {ControllerPath}");
+            return;
+        }
+
+        BackupAsset(ControllerPath);
+        FixAttackComboFlowInternal(controller);
+        AssetDatabase.SaveAssets();
+        AssetDatabase.Refresh();
+        Debug.Log("[PlayerAnimationSmoother] Fixed 3-hit attack combo flow (1 -> 2 -> 3 -> 1 -> 2 -> 3) in AC_Player.controller!");
+    }
+
+    private static void FixAttackComboFlowInternal(AnimatorController controller)
+    {
+        AnimatorState atk1 = null, atk2 = null, atk3 = null;
+        foreach (var layer in controller.layers)
+        {
+            FindAttackStatesRecursive(layer.stateMachine, ref atk1, ref atk2, ref atk3);
+        }
+
+        if (atk1 == null || atk2 == null || atk3 == null)
+        {
+            Debug.LogWarning("[PlayerAnimationSmoother] Could not find all 3 attack states (player_attack1/2/3).");
+            return;
+        }
+
+        // Rewire transitions so combo continuation ALWAYS has priority (index 0) over Exit (index 1)
+        ConfigureAttackStateTransitions(atk1, atk2, comboExitTime: 0.65f, finishExitTime: 0.98f);
+        ConfigureAttackStateTransitions(atk2, atk3, comboExitTime: 0.65f, finishExitTime: 0.98f);
+        ConfigureAttackStateTransitions(atk3, atk1, comboExitTime: 0.72f, finishExitTime: 0.95f);
+
+        EditorUtility.SetDirty(controller);
+    }
+
+    private static void FindAttackStatesRecursive(AnimatorStateMachine sm, ref AnimatorState atk1, ref AnimatorState atk2, ref AnimatorState atk3)
+    {
+        if (sm == null) return;
+        foreach (var child in sm.states)
+        {
+            if (child.state == null) continue;
+            string n = child.state.name.ToLowerInvariant();
+            if (n == "player_attack1") atk1 = child.state;
+            else if (n == "player_attack2") atk2 = child.state;
+            else if (n == "player_attack3") atk3 = child.state;
+        }
+        foreach (var sub in sm.stateMachines)
+            FindAttackStatesRecursive(sub.stateMachine, ref atk1, ref atk2, ref atk3);
+    }
+
+    private static void ConfigureAttackStateTransitions(AnimatorState fromState, AnimatorState nextComboState, float comboExitTime, float finishExitTime)
+    {
+        // Clear existing transitions on this attack state so priority order is guaranteed
+        var existing = fromState.transitions;
+        for (int i = existing.Length - 1; i >= 0; i--)
+        {
+            fromState.RemoveTransition(existing[i]);
+        }
+
+        // [0] Priority 1: Continue combo (attack1 -> attack2 -> attack3 -> attack1) when player clicked attack
+        var toNext = fromState.AddTransition(nextComboState);
+        toNext.hasExitTime = true;
+        toNext.exitTime = comboExitTime;
+        toNext.hasFixedDuration = true;
+        toNext.duration = 0.05f;
+        toNext.AddCondition(AnimatorConditionMode.If, 0f, "attack");
+
+        // [1] Priority 2: Exit back to GroundStates if player stopped clicking
+        var toExit = fromState.AddExitTransition();
+        toExit.hasExitTime = true;
+        toExit.exitTime = finishExitTime;
+        toExit.hasFixedDuration = true;
+        toExit.duration = 0.06f;
     }
 
     [MenuItem("Tools/Pie-Verse/Restore Original Player Animations (Undo)")]
